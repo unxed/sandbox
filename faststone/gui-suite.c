@@ -5,6 +5,7 @@
 #define _WIN32_WINNT 0x0601
 #include <windows.h>
 #include <commctrl.h>
+#include <tlhelp32.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +32,27 @@ static void quoted(FILE *f,const char *s)
         else fputc(*p,f);
     }
     fputc('"',f);
+}
+
+static void dump_modules(const char *phase)
+{
+    HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPMODULE|TH32CS_SNAPMODULE32,pid);
+    MODULEENTRY32 module;
+    if(snapshot==INVALID_HANDLE_VALUE){
+        fprintf(logfile,"{\"event\":\"module-snapshot-error\",\"phase\":");quoted(logfile,phase);
+        fprintf(logfile,",\"error\":%lu}\n",(unsigned long)GetLastError());fflush(logfile);return;
+    }
+    memset(&module,0,sizeof(module));module.dwSize=sizeof(module);
+    if(!Module32First(snapshot,&module)){
+        fprintf(logfile,"{\"event\":\"module-snapshot-error\",\"phase\":");quoted(logfile,phase);
+        fprintf(logfile,",\"error\":%lu}\n",(unsigned long)GetLastError());
+    }else do{
+        fprintf(logfile,"{\"event\":\"module\",\"phase\":");quoted(logfile,phase);
+        fprintf(logfile,",\"name\":");quoted(logfile,module.szModule);
+        fprintf(logfile,",\"path\":");quoted(logfile,module.szExePath);
+        fprintf(logfile,",\"base\":\"%p\",\"size\":%lu}\n",module.modBaseAddr,(unsigned long)module.modBaseSize);
+    }while(Module32Next(snapshot,&module));
+    fflush(logfile);CloseHandle(snapshot);
 }
 
 static void check(const char *name,int pass,long actual,long expected)
@@ -542,13 +564,27 @@ static void log_inprocess_scroll_state(HWND w,const char *phase)
             if(shared->direct_probe)
                 fprintf(logfile,"direct-horizontal-wheel phase=%s result=%ld scroll-before=%ld scroll-after=%ld\n",
                     phase,(long)shared->direct_result,shared->direct_before,shared->direct_after);
-            fprintf(logfile,"wheel-hook phase=%s error=%lu count=%ld%s\n",phase,shared->hook_error,wheel_count,
+            fprintf(logfile,"wheel-hook phase=%s call-error=%lu return-error=%lu count=%ld%s\n",phase,
+                shared->hook_error,shared->return_hook_error,wheel_count,
                 wheel_count>SCROLL_PROBE_MAX_WHEEL_MESSAGES?" (truncated)":"");
             if(wheel_count>SCROLL_PROBE_MAX_WHEEL_MESSAGES)wheel_count=SCROLL_PROBE_MAX_WHEEL_MESSAGES;
             for(i=0;i<wheel_count;i++){ScrollProbeWheelMessage *event=&shared->wheel_messages[i];
-                fprintf(logfile,"wheel-message phase=%s hwnd=%p relation-depth=%ld class=%s message=0x%04lx wparam=0x%08lx lparam=0x%08lx\n",
-                    phase,(void *)event->hwnd,event->relation_depth,event->class_name,
-                    (unsigned long)event->message,(unsigned long)event->wParam,(unsigned long)event->lParam);}
+                fprintf(logfile,"wheel-message phase=%s hook=%s hwnd=%p relation-depth=%ld class=%s message=0x%04lx wparam=0x%08lx lparam=0x%08lx result=%ld\n",
+                    phase,event->hook_phase?"return":"call",(void *)event->hwnd,event->relation_depth,event->class_name,
+                    (unsigned long)event->message,(unsigned long)event->wParam,(unsigned long)event->lParam,(long)event->result);}
+            if(shared->window_proc_count>0){LONG proc_count=shared->window_proc_count;
+                if(proc_count>9)proc_count=9;
+                for(i=0;i<proc_count;i++){ScrollProbeWindowProc *entry=&shared->window_procs[i];
+                    fprintf(logfile,"window-proc phase=%s depth=%ld hwnd=%p class=%s window-proc=%llx window-module=%s window-base=%llx window-rva=%llx window-type=%lx window-error=%lu class-proc=%llx class-module=%s class-base=%llx class-rva=%llx class-type=%lx class-error=%lu\n",
+                        phase,(long)i,(void *)entry->hwnd,entry->class_name,
+                        (unsigned long long)entry->window_proc,entry->window_module,
+                        (unsigned long long)entry->window_module_base,
+                        (unsigned long long)entry->window_proc_rva,
+                        (unsigned long)entry->window_module_type,(unsigned long)entry->window_module_error,
+                        (unsigned long long)entry->class_proc,entry->class_module,
+                        (unsigned long long)entry->class_module_base,
+                        (unsigned long long)entry->class_proc_rva,
+                        (unsigned long)entry->class_module_type,(unsigned long)entry->class_module_error);}}
             ok=1;}
     }else if(thread)CloseHandle(thread);
 close_process:
@@ -830,8 +866,9 @@ int main(int argc,char **argv)
     snprintf(cmd,sizeof(cmd),"\"%s\" \"%s\"",app,image);snprintf(dir,sizeof(dir),"%s",app);slash=strrchr(dir,'\\');if(slash)*slash=0;
     memset(&si,0,sizeof(si));memset(&pi,0,sizeof(pi));si.cb=sizeof(si);
     if(!CreateProcessA(app,cmd,NULL,NULL,FALSE,0,NULL,slash?dir:NULL,&si,&pi)){check("launch",0,GetLastError(),0);fclose(logfile);return 1;}
-    pid=pi.dwProcessId;process=pi.hProcess;CloseHandle(pi.hThread);start=GetTickCount();
+    pid=pi.dwProcessId;process=pi.hProcess;CloseHandle(pi.hThread);dump_modules("after-create");start=GetTickCount();
     while(GetTickCount()-start<deadline&&!main_window()&&alive())Sleep(100);
+    dump_modules("main-window");
     Sleep(1500);snapshot("startup");check("main window exists",main_window()!=NULL,main_window()!=NULL,1);
     if(!setup_fullscreen()){check("enter fullscreen",0,0,1);goto done;}
     check("enter fullscreen",1,1,1);snapshot("fullscreen");
