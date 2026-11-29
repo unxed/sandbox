@@ -7,7 +7,9 @@
 
 #define SCROLL_PROBE_MAPPING_PREFIX "Local\\LunobotScrollProbe-"
 #define SCROLL_PROBE_MAX_WHEEL_MESSAGES 128
-#define SCROLL_PROBE_MAX_PREENTRY_MODULES 32
+/* Keep the complete early module inventory for known startup baselines (35
+   modules); truncation remains explicit if a future run exceeds this bound. */
+#define SCROLL_PROBE_MAX_PREENTRY_MODULES 64
 #define SCROLL_PROBE_MAX_PREENTRY_IMPORTS 64
 
 typedef struct {
