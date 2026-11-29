@@ -16,6 +16,8 @@
 typedef struct { int w,h; BYTE *p; } Frame;
 static DWORD pid, deadline=120000;
 static HANDLE process;
+static HANDLE preentry_mapping;
+static ScrollProbeResult *preentry_result;
 static FILE *logfile;
 static int checks, failures, external;
 static unsigned serial;
@@ -593,6 +595,82 @@ done:
     if(!ok)fprintf(logfile,"inprocess-scroll phase=%s unavailable error=%lu\n",phase,GetLastError());
     UnmapViewOfFile(shared);CloseHandle(mapping);
 }
+
+/* Inject the diagnostic DLL before FastStone's primary thread runs. Any setup
+   failure terminates the suspended child; no failure path leaves it stranded. */
+static DWORD launch_suspended_with_preentry_probe(STARTUPINFOA *si,PROCESS_INFORMATION *pi,
+                                                  const char *app,char *cmd,const char *workdir)
+{
+    char mapping_name[96],dll_path[MAX_PATH],*slash;
+    HANDLE remote_process=NULL,thread=NULL;
+    HMODULE local_kernel=NULL,local_dll=NULL;
+    FARPROC load_local,entry_local;
+    LPTHREAD_START_ROUTINE entry_remote;
+    LPVOID remote_path=NULL;
+    DWORD exit_code=0,error=ERROR_DLL_INIT_FAILED;
+    uintptr_t offset;
+
+    memset(pi,0,sizeof(*pi));
+    if(!CreateProcessA(app,cmd,NULL,NULL,FALSE,CREATE_SUSPENDED,NULL,workdir,si,pi))return GetLastError();
+    snprintf(mapping_name,sizeof(mapping_name),SCROLL_PROBE_MAPPING_PREFIX "%lu",(unsigned long)pi->dwProcessId);
+    preentry_mapping=CreateFileMappingA(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,sizeof(*preentry_result),mapping_name);
+    if(!preentry_mapping)goto fail;
+    preentry_result=(ScrollProbeResult *)MapViewOfFile(preentry_mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(*preentry_result));
+    if(!preentry_result)goto fail;
+    memset(preentry_result,0,sizeof(*preentry_result));
+
+    remote_process=OpenProcess(PROCESS_CREATE_THREAD|PROCESS_QUERY_INFORMATION|PROCESS_VM_OPERATION|
+        PROCESS_VM_READ|PROCESS_VM_WRITE,FALSE,pi->dwProcessId);
+    if(!remote_process)goto fail;
+    if(!GetModuleFileNameA(NULL,dll_path,sizeof(dll_path)))goto fail;
+    slash=strrchr(dll_path,'\\');if(!slash)slash=strrchr(dll_path,'/');
+    if(!slash)goto fail;
+    strcpy(slash+1,"scroll-query-probe.dll");
+    local_kernel=GetModuleHandleA("kernel32.dll");
+    if(!local_kernel)goto fail;
+    load_local=GetProcAddress(local_kernel,"LoadLibraryA");
+    if(!load_local)goto fail;
+    remote_path=VirtualAllocEx(remote_process,NULL,strlen(dll_path)+1,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!remote_path||!WriteProcessMemory(remote_process,remote_path,dll_path,strlen(dll_path)+1,NULL))goto fail;
+    thread=CreateRemoteThread(remote_process,NULL,0,(LPTHREAD_START_ROUTINE)load_local,remote_path,0,NULL);
+    if(!thread||WaitForSingleObject(thread,5000)!=WAIT_OBJECT_0||!GetExitCodeThread(thread,&exit_code)||!exit_code)goto fail;
+    CloseHandle(thread);thread=NULL;
+    VirtualFreeEx(remote_process,remote_path,0,MEM_RELEASE);remote_path=NULL;
+
+    local_dll=LoadLibraryA(dll_path);
+    if(!local_dll)goto fail;
+    entry_local=GetProcAddress(local_dll,"install_preentry_probe");
+    if(!entry_local)entry_local=GetProcAddress(local_dll,"_install_preentry_probe@0");
+    if(!entry_local)entry_local=GetProcAddress(local_dll,"install_preentry_probe@0");
+    if(!entry_local)goto fail;
+    offset=(uintptr_t)((BYTE *)entry_local-(BYTE *)local_dll);
+    entry_remote=(LPTHREAD_START_ROUTINE)((BYTE *)(uintptr_t)exit_code+offset);
+    thread=CreateRemoteThread(remote_process,NULL,0,entry_remote,NULL,0,NULL);
+    if(!thread||WaitForSingleObject(thread,5000)!=WAIT_OBJECT_0||
+       !GetExitCodeThread(thread,&exit_code)||exit_code!=0)goto fail;
+    CloseHandle(thread);thread=NULL;
+    if(!preentry_result->preentry_installed)goto fail;
+    if(ResumeThread(pi->hThread)!=1)goto fail;
+    CloseHandle(pi->hThread);pi->hThread=NULL;
+    CloseHandle(remote_process);FreeLibrary(local_dll);
+    return 0;
+
+fail:
+    error=GetLastError();if(!error)error=ERROR_DLL_INIT_FAILED;
+    if(thread)CloseHandle(thread);
+    /* Terminate before freeing remote memory: a timed-out remote thread may
+       still be using its argument. */
+    TerminateProcess(pi->hProcess,error);
+    WaitForSingleObject(pi->hProcess,5000);
+    if(remote_path&&remote_process)VirtualFreeEx(remote_process,remote_path,0,MEM_RELEASE);
+    if(remote_process)CloseHandle(remote_process);
+    if(local_dll)FreeLibrary(local_dll);
+    if(pi->hThread){CloseHandle(pi->hThread);pi->hThread=NULL;}
+    CloseHandle(pi->hProcess);pi->hProcess=NULL;
+    if(preentry_result){UnmapViewOfFile(preentry_result);preentry_result=NULL;}
+    if(preentry_mapping){CloseHandle(preentry_mapping);preentry_mapping=NULL;}
+    return error;
+}
 static void top(void)
 {
     HWND lv;RECT r,client,wheel_before,wheel_after,hwheel_before,hwheel_after,scroll_before,scroll_after;POINT origin={0,0};
@@ -865,8 +943,37 @@ int main(int argc,char **argv)
     fprintf(logfile,"{\"event\":\"start\",\"scenario\":");quoted(logfile,scenario?scenario:"plan");fprintf(logfile,",\"app\":");quoted(logfile,app);fprintf(logfile,"}\n");
     snprintf(cmd,sizeof(cmd),"\"%s\" \"%s\"",app,image);snprintf(dir,sizeof(dir),"%s",app);slash=strrchr(dir,'\\');if(slash)*slash=0;
     memset(&si,0,sizeof(si));memset(&pi,0,sizeof(pi));si.cb=sizeof(si);
-    if(!CreateProcessA(app,cmd,NULL,NULL,FALSE,0,NULL,slash?dir:NULL,&si,&pi)){check("launch",0,GetLastError(),0);fclose(logfile);return 1;}
-    pid=pi.dwProcessId;process=pi.hProcess;CloseHandle(pi.hThread);dump_modules("after-create");start=GetTickCount();
+    code=(int)launch_suspended_with_preentry_probe(&si,&pi,app,cmd,slash?dir:NULL);
+    if(code){check("launch with pre-entry probe",0,code,0);fclose(logfile);return 1;}
+    pid=pi.dwProcessId;process=pi.hProcess;
+    check("pre-entry probe initialized before resume",preentry_result&&preentry_result->preentry_installed,
+        preentry_result?preentry_result->preentry_installed:0,1);
+    fprintf(logfile,"{\"event\":\"pre-entry-probe\",\"installed\":%ld,\"tick\":%lu,\"primary-resumed\":true}\n",
+        preentry_result?(long)preentry_result->preentry_installed:0,
+        preentry_result?(unsigned long)preentry_result->preentry_tick:0UL);fflush(logfile);
+    if(preentry_result){
+        if(preentry_result->preentry_module_error)
+            fprintf(logfile,"{\"event\":\"pre-entry-module-snapshot-error\",\"error\":%lu}\n",
+                (unsigned long)preentry_result->preentry_module_error);
+        for(i=0;i<(int)preentry_result->preentry_module_count&&i<SCROLL_PROBE_MAX_PREENTRY_MODULES;i++){
+            fprintf(logfile,"{\"event\":\"pre-entry-module\",\"path\":");
+            quoted(logfile,preentry_result->preentry_modules[i]);fputs("}\n",logfile);
+        }
+        if(preentry_result->preentry_module_truncated)
+            fprintf(logfile,"{\"event\":\"pre-entry-modules-truncated\",\"count\":%lu}\n",
+                (unsigned long)preentry_result->preentry_module_count);
+        for(i=0;i<(int)preentry_result->preentry_import_count&&i<SCROLL_PROBE_MAX_PREENTRY_IMPORTS;i++){
+            ScrollProbePreentryImport *entry=&preentry_result->preentry_imports[i];
+            fprintf(logfile,"{\"event\":\"pre-entry-import\",\"module\":");quoted(logfile,entry->module);
+            fprintf(logfile,",\"api\":");quoted(logfile,entry->api);
+            fprintf(logfile,",\"resolved-address\":\"%p\"}\n",(void *)entry->resolved_address);
+        }
+        if(preentry_result->preentry_import_truncated)
+            fprintf(logfile,"{\"event\":\"pre-entry-imports-truncated\",\"count\":%lu}\n",
+                (unsigned long)preentry_result->preentry_import_count);
+        fflush(logfile);
+    }
+    dump_modules("after-resume");start=GetTickCount();
     while(GetTickCount()-start<deadline&&!main_window()&&alive())Sleep(100);
     dump_modules("main-window");
     Sleep(1500);snapshot("startup");check("main window exists",main_window()!=NULL,main_window()!=NULL,1);
@@ -892,5 +999,8 @@ done:
     else check("application remains alive",0,alive(),1);
     fprintf(logfile,"{\"event\":\"summary\",\"checks\":%d,\"failures\":%d}\n",checks,failures);fclose(logfile);code=failures?1:0;
     if(alive())TerminateProcess(process,0);
-    CloseHandle(process);return code;
+    CloseHandle(process);
+    if(preentry_result){UnmapViewOfFile(preentry_result);preentry_result=NULL;}
+    if(preentry_mapping){CloseHandle(preentry_mapping);preentry_mapping=NULL;}
+    return code;
 }
