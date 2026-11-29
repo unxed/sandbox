@@ -7,6 +7,7 @@
 
 #define SCROLL_PROBE_MAPPING_PREFIX "Local\\LunobotScrollProbe-"
 #define SCROLL_PROBE_MAX_WHEEL_MESSAGES 128
+#define SCROLL_PROBE_MAX_PREENTRY_MODULES 32
 
 typedef struct {
     HWND hwnd;
@@ -38,6 +39,12 @@ typedef struct {
 
 typedef struct {
     HWND hwnd;
+    volatile LONG preentry_installed;
+    DWORD preentry_tick;
+    DWORD preentry_module_count;
+    DWORD preentry_module_error;
+    BOOL preentry_module_truncated;
+    char preentry_modules[SCROLL_PROBE_MAX_PREENTRY_MODULES][MAX_PATH];
     volatile LONG done;
     volatile LONG wheel_count;
     DWORD return_hook_error;

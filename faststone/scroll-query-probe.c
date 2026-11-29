@@ -2,11 +2,45 @@
 #include "scroll-query-probe.h"
 #include <stdio.h>
 #include <string.h>
+#include <tlhelp32.h>
 
 static HANDLE probe_mapping;
 static ScrollProbeResult *probe_result;
 static HHOOK wheel_hook_handle;
 static HHOOK wheel_return_hook_handle;
+
+/* Called by the harness while the disposable target's primary thread is
+   suspended. This records the pre-entry module inventory; it does not hook
+   subclass-registration APIs or dynamically resolved calls. */
+__declspec(dllexport) DWORD WINAPI install_preentry_probe(void)
+{
+    char name[96];
+    DWORD pid=GetCurrentProcessId();
+    HANDLE snapshot;
+    MODULEENTRY32 module;
+
+    snprintf(name,sizeof(name),SCROLL_PROBE_MAPPING_PREFIX "%lu",(unsigned long)pid);
+    probe_mapping=OpenFileMappingA(FILE_MAP_ALL_ACCESS,FALSE,name);
+    if(!probe_mapping)return GetLastError();
+    probe_result=(ScrollProbeResult *)MapViewOfFile(probe_mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(*probe_result));
+    if(!probe_result){DWORD error=GetLastError();CloseHandle(probe_mapping);probe_mapping=NULL;return error;}
+    snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPMODULE|TH32CS_SNAPMODULE32,pid);
+    if(snapshot==INVALID_HANDLE_VALUE)probe_result->preentry_module_error=GetLastError();
+    else{
+        memset(&module,0,sizeof(module));module.dwSize=sizeof(module);
+        if(!Module32First(snapshot,&module))probe_result->preentry_module_error=GetLastError();
+        else do{
+            DWORD slot=probe_result->preentry_module_count++;
+            if(slot<SCROLL_PROBE_MAX_PREENTRY_MODULES)
+                snprintf(probe_result->preentry_modules[slot],MAX_PATH,"%s",module.szExePath);
+            else probe_result->preentry_module_truncated=TRUE;
+        }while(Module32Next(snapshot,&module));
+        CloseHandle(snapshot);
+    }
+    probe_result->preentry_tick=GetTickCount();
+    InterlockedExchange(&probe_result->preentry_installed,1);
+    return 0;
+}
 
 static void resolve_proc_module(uintptr_t address,HMODULE *module,char *path,DWORD path_size,
                                 uintptr_t *base,uintptr_t *rva,DWORD *memory_type,DWORD *error)
