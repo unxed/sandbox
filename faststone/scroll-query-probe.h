@@ -42,6 +42,10 @@ typedef struct {
     volatile LONG wheel_count;
     DWORD return_hook_error;
     DWORD hook_error;
+    BOOL direct_probe;
+    LONG direct_before;
+    LONG direct_after;
+    LRESULT direct_result;
     ScrollProbeWheelMessage wheel_messages[SCROLL_PROBE_MAX_WHEEL_MESSAGES];
     volatile LONG window_proc_count;
     ScrollProbeWindowProc window_procs[9];
