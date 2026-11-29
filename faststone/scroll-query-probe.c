@@ -9,9 +9,75 @@ static ScrollProbeResult *probe_result;
 static HHOOK wheel_hook_handle;
 static HHOOK wheel_return_hook_handle;
 
+static const char *preentry_api_name(const char *name)
+{
+    static const char *const apis[]={
+        "SetWindowSubclass","RemoveWindowSubclass","SetWindowLongA","SetWindowLongW",
+        "SetWindowLongPtrA","SetWindowLongPtrW","GetProcAddress"
+    };
+    size_t i;
+    for(i=0;i<sizeof(apis)/sizeof(apis[0]);i++)
+        if(strcmp(name,apis[i])==0)return apis[i];
+    return NULL;
+}
+
+/* Inventory ordinary named imports only. This does not observe calls, delay
+   imports, late-loaded modules, or addresses resolved at runtime. */
+static void record_preentry_imports(const MODULEENTRY32 *module)
+{
+    BYTE *base=(BYTE *)module->modBaseAddr;
+    IMAGE_DOS_HEADER *dos=(IMAGE_DOS_HEADER *)base;
+    IMAGE_NT_HEADERS32 *nt;
+    IMAGE_DATA_DIRECTORY directory;
+    IMAGE_IMPORT_DESCRIPTOR *descriptor;
+    SIZE_T descriptor_limit,descriptor_index;
+    DWORD image_size=module->modBaseSize;
+    if(image_size<sizeof(*dos)||dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<0||
+       image_size<sizeof(*nt)||
+       (DWORD)dos->e_lfanew>image_size-sizeof(*nt))return;
+    nt=(IMAGE_NT_HEADERS32 *)(base+dos->e_lfanew);
+    if(nt->Signature!=IMAGE_NT_SIGNATURE||nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR32_MAGIC)return;
+    directory=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if(!directory.VirtualAddress||directory.VirtualAddress>=image_size)return;
+    descriptor=(IMAGE_IMPORT_DESCRIPTOR *)(base+directory.VirtualAddress);
+    descriptor_limit=(image_size-directory.VirtualAddress)/sizeof(*descriptor);
+    for(descriptor_index=0;descriptor_index<descriptor_limit&&descriptor->Name;descriptor_index++,descriptor++){
+        DWORD original=descriptor->OriginalFirstThunk;
+        DWORD resolved=descriptor->FirstThunk;
+        SIZE_T thunk_limit,thunk_index;
+        IMAGE_THUNK_DATA32 *names,*addresses;
+        if(!original||original>=image_size||!resolved||resolved>=image_size)continue;
+        names=(IMAGE_THUNK_DATA32 *)(base+original);
+        addresses=(IMAGE_THUNK_DATA32 *)(base+resolved);
+        thunk_limit=(image_size-original)/sizeof(*names);
+        if((image_size-resolved)/sizeof(*addresses)<thunk_limit)
+            thunk_limit=(image_size-resolved)/sizeof(*addresses);
+        for(thunk_index=0;thunk_index<thunk_limit&&names[thunk_index].u1.AddressOfData;thunk_index++){
+            IMAGE_IMPORT_BY_NAME *import_name;
+            const char *api;
+            DWORD rva=names[thunk_index].u1.AddressOfData;
+            if(IMAGE_SNAP_BY_ORDINAL32(names[thunk_index].u1.Ordinal)||rva>=image_size)continue;
+            import_name=(IMAGE_IMPORT_BY_NAME *)(base+rva);
+            if(image_size-rva<=sizeof(import_name->Hint))continue;
+            if(!memchr(import_name->Name,'\0',image_size-rva-sizeof(import_name->Hint)))continue;
+            api=preentry_api_name((const char *)import_name->Name);
+            if(!api)continue;
+            {
+                DWORD slot=probe_result->preentry_import_count++;
+                if(slot<SCROLL_PROBE_MAX_PREENTRY_IMPORTS){
+                    ScrollProbePreentryImport *entry=&probe_result->preentry_imports[slot];
+                    snprintf(entry->module,sizeof(entry->module),"%s",module->szModule);
+                    snprintf(entry->api,sizeof(entry->api),"%s",api);
+                    entry->resolved_address=(uintptr_t)addresses[thunk_index].u1.Function;
+                }else probe_result->preentry_import_truncated=TRUE;
+            }
+        }
+    }
+}
+
 /* Called by the harness while the disposable target's primary thread is
-   suspended. This records the pre-entry module inventory; it does not hook
-   subclass-registration APIs or dynamically resolved calls. */
+   suspended. It records loaded modules and ordinary named imports; it does not
+   observe calls, delay imports, or dynamically resolved APIs. */
 __declspec(dllexport) DWORD WINAPI install_preentry_probe(void)
 {
     char name[96];
@@ -34,6 +100,7 @@ __declspec(dllexport) DWORD WINAPI install_preentry_probe(void)
             if(slot<SCROLL_PROBE_MAX_PREENTRY_MODULES)
                 snprintf(probe_result->preentry_modules[slot],MAX_PATH,"%s",module.szExePath);
             else probe_result->preentry_module_truncated=TRUE;
+            record_preentry_imports(&module);
         }while(Module32Next(snapshot,&module));
         CloseHandle(snapshot);
     }

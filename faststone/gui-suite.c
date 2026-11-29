@@ -962,6 +962,15 @@ int main(int argc,char **argv)
         if(preentry_result->preentry_module_truncated)
             fprintf(logfile,"{\"event\":\"pre-entry-modules-truncated\",\"count\":%lu}\n",
                 (unsigned long)preentry_result->preentry_module_count);
+        for(i=0;i<(int)preentry_result->preentry_import_count&&i<SCROLL_PROBE_MAX_PREENTRY_IMPORTS;i++){
+            ScrollProbePreentryImport *entry=&preentry_result->preentry_imports[i];
+            fprintf(logfile,"{\"event\":\"pre-entry-import\",\"module\":");quoted(logfile,entry->module);
+            fprintf(logfile,",\"api\":");quoted(logfile,entry->api);
+            fprintf(logfile,",\"resolved-address\":\"%p\"}\n",(void *)entry->resolved_address);
+        }
+        if(preentry_result->preentry_import_truncated)
+            fprintf(logfile,"{\"event\":\"pre-entry-imports-truncated\",\"count\":%lu}\n",
+                (unsigned long)preentry_result->preentry_import_count);
         fflush(logfile);
     }
     dump_modules("after-resume");start=GetTickCount();
