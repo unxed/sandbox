@@ -608,48 +608,62 @@ static DWORD launch_suspended_with_preentry_probe(STARTUPINFOA *si,PROCESS_INFOR
     LPTHREAD_START_ROUTINE entry_remote;
     LPVOID remote_path=NULL;
     DWORD exit_code=0,error=ERROR_DLL_INIT_FAILED;
+    const char *stage="CreateProcessA";
     uintptr_t offset;
 
     memset(pi,0,sizeof(*pi));
     if(!CreateProcessA(app,cmd,NULL,NULL,FALSE,CREATE_SUSPENDED,NULL,workdir,si,pi))return GetLastError();
+    stage="CreateFileMappingA";
     snprintf(mapping_name,sizeof(mapping_name),SCROLL_PROBE_MAPPING_PREFIX "%lu",(unsigned long)pi->dwProcessId);
     preentry_mapping=CreateFileMappingA(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,sizeof(*preentry_result),mapping_name);
     if(!preentry_mapping)goto fail;
+    stage="MapViewOfFile";
     preentry_result=(ScrollProbeResult *)MapViewOfFile(preentry_mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(*preentry_result));
     if(!preentry_result)goto fail;
     memset(preentry_result,0,sizeof(*preentry_result));
 
+    stage="OpenProcess";
     remote_process=OpenProcess(PROCESS_CREATE_THREAD|PROCESS_QUERY_INFORMATION|PROCESS_VM_OPERATION|
         PROCESS_VM_READ|PROCESS_VM_WRITE,FALSE,pi->dwProcessId);
     if(!remote_process)goto fail;
+    stage="GetModuleFileNameA";
     if(!GetModuleFileNameA(NULL,dll_path,sizeof(dll_path)))goto fail;
     slash=strrchr(dll_path,'\\');if(!slash)slash=strrchr(dll_path,'/');
+    stage="resolve probe DLL path";
     if(!slash)goto fail;
     strcpy(slash+1,"scroll-query-probe.dll");
+    stage="resolve LoadLibraryA";
     local_kernel=GetModuleHandleA("kernel32.dll");
     if(!local_kernel)goto fail;
     load_local=GetProcAddress(local_kernel,"LoadLibraryA");
     if(!load_local)goto fail;
+    stage="allocate/write remote DLL path";
     remote_path=VirtualAllocEx(remote_process,NULL,strlen(dll_path)+1,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
     if(!remote_path||!WriteProcessMemory(remote_process,remote_path,dll_path,strlen(dll_path)+1,NULL))goto fail;
+    stage="remote LoadLibraryA";
     thread=CreateRemoteThread(remote_process,NULL,0,(LPTHREAD_START_ROUTINE)load_local,remote_path,0,NULL);
     if(!thread||WaitForSingleObject(thread,5000)!=WAIT_OBJECT_0||!GetExitCodeThread(thread,&exit_code)||!exit_code)goto fail;
     CloseHandle(thread);thread=NULL;
     VirtualFreeEx(remote_process,remote_path,0,MEM_RELEASE);remote_path=NULL;
 
+    stage="local LoadLibraryA";
     local_dll=LoadLibraryA(dll_path);
     if(!local_dll)goto fail;
+    stage="resolve install_preentry_probe";
     entry_local=GetProcAddress(local_dll,"install_preentry_probe");
     if(!entry_local)entry_local=GetProcAddress(local_dll,"_install_preentry_probe@0");
     if(!entry_local)entry_local=GetProcAddress(local_dll,"install_preentry_probe@0");
     if(!entry_local)goto fail;
     offset=(uintptr_t)((BYTE *)entry_local-(BYTE *)local_dll);
     entry_remote=(LPTHREAD_START_ROUTINE)((BYTE *)(uintptr_t)exit_code+offset);
+    stage="remote install_preentry_probe";
     thread=CreateRemoteThread(remote_process,NULL,0,entry_remote,NULL,0,NULL);
     if(!thread||WaitForSingleObject(thread,5000)!=WAIT_OBJECT_0||
        !GetExitCodeThread(thread,&exit_code)||exit_code!=0)goto fail;
     CloseHandle(thread);thread=NULL;
+    stage="verify pre-entry probe initialization";
     if(!preentry_result->preentry_installed)goto fail;
+    stage="ResumeThread";
     if(ResumeThread(pi->hThread)!=1)goto fail;
     CloseHandle(pi->hThread);pi->hThread=NULL;
     CloseHandle(remote_process);FreeLibrary(local_dll);
@@ -657,6 +671,10 @@ static DWORD launch_suspended_with_preentry_probe(STARTUPINFOA *si,PROCESS_INFOR
 
 fail:
     error=GetLastError();if(!error)error=ERROR_DLL_INIT_FAILED;
+    fprintf(logfile,"{\"event\":\"preentry-launch-failure\",\"stage\":");
+    quoted(logfile,stage);
+    fprintf(logfile,",\"error\":%lu,\"remote-thread-exit\":%lu}\n",(unsigned long)error,(unsigned long)exit_code);
+    fflush(logfile);
     if(thread)CloseHandle(thread);
     /* Terminate before freeing remote memory: a timed-out remote thread may
        still be using its argument. */
