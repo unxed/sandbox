@@ -8,6 +8,8 @@ static HANDLE probe_mapping;
 static ScrollProbeResult *probe_result;
 static HHOOK wheel_hook_handle;
 static HHOOK wheel_return_hook_handle;
+typedef FARPROC (WINAPI *GetProcAddressFn)(HMODULE,LPCSTR);
+static GetProcAddressFn original_get_proc_address;
 
 static const char *preentry_api_name(const char *name)
 {
@@ -19,6 +21,90 @@ static const char *preentry_api_name(const char *name)
     for(i=0;i<sizeof(apis)/sizeof(apis[0]);i++)
         if(strcmp(name,apis[i])==0)return apis[i];
     return NULL;
+}
+
+static const char *dynamic_api_name(LPCSTR name)
+{
+    static const char *const apis[]={
+        "SetWindowSubclass","RemoveWindowSubclass","DefSubclassProc",
+        "SetWindowLongA","SetWindowLongW","SetWindowLongPtrA","SetWindowLongPtrW",
+        "CallWindowProcA","CallWindowProcW","GetWindowLongA","GetWindowLongW",
+        "GetWindowLongPtrA","GetWindowLongPtrW"
+    };
+    size_t i;
+    if(!name||!HIWORD(name))return NULL;
+    for(i=0;i<sizeof(apis)/sizeof(apis[0]);i++)
+        if(strcmp(name,apis[i])==0)return apis[i];
+    return NULL;
+}
+
+static FARPROC WINAPI traced_get_proc_address(HMODULE module,LPCSTR name)
+{
+    FARPROC address=original_get_proc_address(module,name);
+    DWORD last_error=GetLastError();
+    const char *api=dynamic_api_name(name);
+    if(api&&probe_result){
+        LONG slot=InterlockedIncrement(&probe_result->dynamic_resolution_count)-1;
+        if(slot>=0&&slot<SCROLL_PROBE_MAX_DYNAMIC_RESOLUTIONS){
+            ScrollProbeDynamicResolution *entry=&probe_result->dynamic_resolutions[slot];
+            entry->module_handle=(uintptr_t)module;
+            entry->resolved_address=(uintptr_t)address;
+            snprintf(entry->api,sizeof(entry->api),"%s",api);
+            if(!GetModuleFileNameA(module,entry->module,sizeof(entry->module)))
+                snprintf(entry->module,sizeof(entry->module),"<unknown:%lu>",(unsigned long)GetLastError());
+        }else probe_result->dynamic_resolution_truncated=TRUE;
+    }
+    SetLastError(last_error);
+    return address;
+}
+
+/* Replace ordinary GetProcAddress IAT entries in modules already loaded at
+   pre-entry time. Late-loaded modules, delay imports, and direct/ordinal
+   resolution remain outside this intentionally bounded trace. */
+static void trace_dynamic_resolutions(const MODULEENTRY32 *module)
+{
+    BYTE *base=(BYTE *)module->modBaseAddr;
+    IMAGE_DOS_HEADER *dos=(IMAGE_DOS_HEADER *)base;
+    IMAGE_NT_HEADERS32 *nt;
+    IMAGE_DATA_DIRECTORY directory;
+    IMAGE_IMPORT_DESCRIPTOR *descriptor;
+    DWORD image_size=module->modBaseSize;
+    if(!original_get_proc_address){
+        HMODULE kernel=GetModuleHandleA("kernel32.dll");
+        if(kernel)original_get_proc_address=(GetProcAddressFn)GetProcAddress(kernel,"GetProcAddress");
+    }
+    if(!original_get_proc_address||_stricmp(module->szModule,"scroll-query-probe.dll")==0||
+       image_size<sizeof(*dos)||dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<0||
+       image_size<sizeof(*nt)||(DWORD)dos->e_lfanew>image_size-sizeof(*nt))return;
+    nt=(IMAGE_NT_HEADERS32 *)(base+dos->e_lfanew);
+    if(nt->Signature!=IMAGE_NT_SIGNATURE||nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR32_MAGIC)return;
+    directory=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if(!directory.VirtualAddress||directory.VirtualAddress>=image_size)return;
+    descriptor=(IMAGE_IMPORT_DESCRIPTOR *)(base+directory.VirtualAddress);
+    while(descriptor->Name){
+        DWORD original=descriptor->OriginalFirstThunk,resolved=descriptor->FirstThunk;
+        SIZE_T limit,index;
+        IMAGE_THUNK_DATA32 *names,*addresses;
+        if(!original||original>=image_size||!resolved||resolved>=image_size){descriptor++;continue;}
+        names=(IMAGE_THUNK_DATA32 *)(base+original);
+        addresses=(IMAGE_THUNK_DATA32 *)(base+resolved);
+        limit=(image_size-original)/sizeof(*names);
+        if((image_size-resolved)/sizeof(*addresses)<limit)limit=(image_size-resolved)/sizeof(*addresses);
+        for(index=0;index<limit&&names[index].u1.AddressOfData;index++){
+            IMAGE_IMPORT_BY_NAME *import_name;
+            DWORD rva=names[index].u1.AddressOfData,old_protection;
+            if(IMAGE_SNAP_BY_ORDINAL32(names[index].u1.Ordinal)||rva>=image_size)continue;
+            import_name=(IMAGE_IMPORT_BY_NAME *)(base+rva);
+            if(image_size-rva<=sizeof(import_name->Hint)||
+               !memchr(import_name->Name,'\0',image_size-rva-sizeof(import_name->Hint)))continue;
+            if(strcmp((const char *)import_name->Name,"GetProcAddress")!=0)continue;
+            if(VirtualProtect(&addresses[index].u1.Function,sizeof(DWORD),PAGE_READWRITE,&old_protection)){
+                addresses[index].u1.Function=(DWORD)(uintptr_t)traced_get_proc_address;
+                VirtualProtect(&addresses[index].u1.Function,sizeof(DWORD),old_protection,&old_protection);
+            }
+        }
+        descriptor++;
+    }
 }
 
 /* Inventory ordinary named imports only. This does not observe calls, delay
@@ -101,6 +187,7 @@ __declspec(dllexport) DWORD WINAPI install_preentry_probe(void)
                 snprintf(probe_result->preentry_modules[slot],MAX_PATH,"%s",module.szExePath);
             else probe_result->preentry_module_truncated=TRUE;
             record_preentry_imports(&module);
+            trace_dynamic_resolutions(&module);
         }while(Module32Next(snapshot,&module));
         CloseHandle(snapshot);
     }
