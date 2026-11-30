@@ -569,6 +569,21 @@ static void log_inprocess_scroll_state(HWND w,const char *phase)
             fprintf(logfile,"wheel-hook phase=%s call-error=%lu return-error=%lu count=%ld%s\n",phase,
                 shared->hook_error,shared->return_hook_error,wheel_count,
                 wheel_count>SCROLL_PROBE_MAX_WHEEL_MESSAGES?" (truncated)":"");
+            if(shared->runtime_module_error)
+                fprintf(logfile,"runtime-module-snapshot-error phase=%s error=%lu\n",
+                    phase,(unsigned long)shared->runtime_module_error);
+            for(i=0;i<(LONG)shared->runtime_module_count&&i<SCROLL_PROBE_MAX_PREENTRY_MODULES;i++){
+                DWORD j;BOOL was_preentry=FALSE;
+                for(j=0;j<preentry_result->preentry_module_count&&j<SCROLL_PROBE_MAX_PREENTRY_MODULES;j++)
+                    if(!_stricmp(shared->runtime_modules[i],preentry_result->preentry_modules[j])){
+                        was_preentry=TRUE;break;
+                    }
+                fprintf(logfile,"runtime-module phase=%s pre-entry=%d path=%s\n",
+                    phase,was_preentry,shared->runtime_modules[i]);
+            }
+            if(shared->runtime_module_truncated)
+                fprintf(logfile,"runtime-modules-truncated phase=%s count=%lu\n",phase,
+                    (unsigned long)shared->runtime_module_count);
             if(wheel_count>SCROLL_PROBE_MAX_WHEEL_MESSAGES)wheel_count=SCROLL_PROBE_MAX_WHEEL_MESSAGES;
             for(i=0;i<wheel_count;i++){ScrollProbeWheelMessage *event=&shared->wheel_messages[i];
                 fprintf(logfile,"wheel-message phase=%s hook=%s hwnd=%p relation-depth=%ld class=%s message=0x%04lx wparam=0x%08lx lparam=0x%08lx result=%ld\n",

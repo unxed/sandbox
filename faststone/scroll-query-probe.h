@@ -57,6 +57,10 @@ typedef struct {
     DWORD preentry_import_count;
     BOOL preentry_import_truncated;
     ScrollProbePreentryImport preentry_imports[SCROLL_PROBE_MAX_PREENTRY_IMPORTS];
+    DWORD runtime_module_count;
+    DWORD runtime_module_error;
+    BOOL runtime_module_truncated;
+    char runtime_modules[SCROLL_PROBE_MAX_PREENTRY_MODULES][MAX_PATH];
     volatile LONG done;
     volatile LONG wheel_count;
     DWORD return_hook_error;

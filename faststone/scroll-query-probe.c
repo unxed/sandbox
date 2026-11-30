@@ -75,6 +75,29 @@ static void record_preentry_imports(const MODULEENTRY32 *module)
     }
 }
 
+/* Record the loaded-module set at runtime without changing the target. The
+   host compares it with the suspended-process snapshot to identify late DLLs;
+   this deliberately does not claim to trace GetProcAddress calls. */
+static void record_runtime_modules(ScrollProbeResult *result)
+{
+    HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPMODULE|TH32CS_SNAPMODULE32,
+                                             GetCurrentProcessId());
+    MODULEENTRY32 module;
+    result->runtime_module_count=0;
+    result->runtime_module_error=0;
+    result->runtime_module_truncated=FALSE;
+    if(snapshot==INVALID_HANDLE_VALUE){result->runtime_module_error=GetLastError();return;}
+    memset(&module,0,sizeof(module));module.dwSize=sizeof(module);
+    if(!Module32First(snapshot,&module))result->runtime_module_error=GetLastError();
+    else do{
+        DWORD slot=result->runtime_module_count++;
+        if(slot<SCROLL_PROBE_MAX_PREENTRY_MODULES)
+            snprintf(result->runtime_modules[slot],MAX_PATH,"%s",module.szExePath);
+        else result->runtime_module_truncated=TRUE;
+    }while(Module32Next(snapshot,&module));
+    CloseHandle(snapshot);
+}
+
 /* Called by the harness while the disposable target's primary thread is
    suspended. It records loaded modules and ordinary named imports; it does not
    observe calls, delay imports, or dynamically resolved APIs. */
@@ -230,6 +253,7 @@ __declspec(dllexport) DWORD WINAPI run_probe(void)
         if(!probe_result){DWORD error=GetLastError();CloseHandle(probe_mapping);probe_mapping=NULL;return error;}
     }
     result=probe_result;
+    record_runtime_modules(result);
     record_window_proc_chain(result->hwnd,result);
 
     if(!wheel_hook_handle){
