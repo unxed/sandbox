@@ -60,7 +60,7 @@ typedef struct {
     DWORD preentry_tick;
     DWORD preentry_module_count;
     DWORD preentry_module_error;
-    volatile LONG runtime_late_module_count;
+    volatile LONG runtime_late_module_observations;
     DWORD runtime_module_error;
     BOOL preentry_module_truncated;
     char preentry_modules[SCROLL_PROBE_MAX_PREENTRY_MODULES][MAX_PATH];

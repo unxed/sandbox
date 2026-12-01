@@ -339,7 +339,7 @@ __declspec(dllexport) DWORD WINAPI run_probe(void)
             if(!Module32First(snapshot,&module))result->runtime_module_error=GetLastError();
             else do{
                 if(!module_was_preentry(&module)){
-                    InterlockedIncrement(&result->runtime_late_module_count);
+                    InterlockedIncrement(&result->runtime_late_module_observations);
                     trace_dynamic_resolutions(&module);
                 }
             }while(Module32Next(snapshot,&module));
