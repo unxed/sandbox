@@ -11,12 +11,20 @@
    modules); truncation remains explicit if a future run exceeds this bound. */
 #define SCROLL_PROBE_MAX_PREENTRY_MODULES 64
 #define SCROLL_PROBE_MAX_PREENTRY_IMPORTS 64
+#define SCROLL_PROBE_MAX_DYNAMIC_RESOLUTIONS 128
 
 typedef struct {
     char module[MAX_PATH];
     char api[40];
     uintptr_t resolved_address;
 } ScrollProbePreentryImport;
+
+typedef struct {
+    char module[MAX_PATH];
+    char api[40];
+    uintptr_t module_handle;
+    uintptr_t resolved_address;
+} ScrollProbeDynamicResolution;
 
 typedef struct {
     HWND hwnd;
@@ -57,6 +65,9 @@ typedef struct {
     DWORD preentry_import_count;
     BOOL preentry_import_truncated;
     ScrollProbePreentryImport preentry_imports[SCROLL_PROBE_MAX_PREENTRY_IMPORTS];
+    volatile LONG dynamic_resolution_count;
+    BOOL dynamic_resolution_truncated;
+    ScrollProbeDynamicResolution dynamic_resolutions[SCROLL_PROBE_MAX_DYNAMIC_RESOLUTIONS];
     volatile LONG done;
     volatile LONG wheel_count;
     DWORD return_hook_error;

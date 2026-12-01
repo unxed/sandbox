@@ -997,6 +997,19 @@ int main(int argc,char **argv)
 done:
     snapshot("final");if(main_window()){DWORD_PTR r;check("application remains responsive",SendMessageTimeoutA(main_window(),WM_NULL,0,0,SMTO_ABORTIFHUNG,30000,&r)!=0,alive(),1);}
     else check("application remains alive",0,alive(),1);
+    if(preentry_result){
+        LONG count=preentry_result->dynamic_resolution_count;
+        LONG limit=count<SCROLL_PROBE_MAX_DYNAMIC_RESOLUTIONS?count:SCROLL_PROBE_MAX_DYNAMIC_RESOLUTIONS;
+        fprintf(logfile,"{\"event\":\"dynamic-resolution-summary\",\"count\":%ld,\"truncated\":%s,\"coverage\":\"ordinary GetProcAddress imports in pre-entry modules only\"}\n",
+            (long)count,preentry_result->dynamic_resolution_truncated?"true":"false");
+        for(i=0;i<limit;i++){
+            ScrollProbeDynamicResolution *entry=&preentry_result->dynamic_resolutions[i];
+            fprintf(logfile,"{\"event\":\"dynamic-resolution\",\"module\":");quoted(logfile,entry->module);
+            fprintf(logfile,",\"api\":");quoted(logfile,entry->api);
+            fprintf(logfile,",\"module-handle\":\"%p\",\"resolved-address\":\"%p\"}\n",
+                (void *)entry->module_handle,(void *)entry->resolved_address);
+        }
+    }
     fprintf(logfile,"{\"event\":\"summary\",\"checks\":%d,\"failures\":%d}\n",checks,failures);fclose(logfile);code=failures?1:0;
     if(alive())TerminateProcess(process,0);
     CloseHandle(process);
