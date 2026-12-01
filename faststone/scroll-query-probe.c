@@ -71,7 +71,11 @@ static void trace_dynamic_resolutions(const MODULEENTRY32 *module)
     DWORD image_size=module->modBaseSize;
     if(!original_get_proc_address){
         HMODULE kernel=GetModuleHandleA("kernel32.dll");
-        if(kernel)original_get_proc_address=(GetProcAddressFn)GetProcAddress(kernel,"GetProcAddress");
+        if(kernel){
+            FARPROC symbol=GetProcAddress(kernel,"GetProcAddress");
+            if(sizeof(original_get_proc_address)==sizeof(symbol))
+                memcpy(&original_get_proc_address,&symbol,sizeof(original_get_proc_address));
+        }
     }
     if(!original_get_proc_address||_stricmp(module->szModule,"scroll-query-probe.dll")==0||
        image_size<sizeof(*dos)||dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<0||
