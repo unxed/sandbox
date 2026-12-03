@@ -971,6 +971,16 @@ int main(int argc,char **argv)
         if(preentry_result->preentry_import_truncated)
             fprintf(logfile,"{\"event\":\"pre-entry-imports-truncated\",\"count\":%lu}\n",
                 (unsigned long)preentry_result->preentry_import_count);
+        fprintf(logfile,"{\"event\":\"delay-import-summary\",\"count\":%lu,\"truncated\":%s,\"unsupported-format\":%lu,\"coverage\":\"matching named delay-import entries in modules loaded before target resume; runtime use, later modules, ordinal delay imports and direct lookups are not observed\"}\n",
+            (unsigned long)preentry_result->delay_import_count,
+            preentry_result->delay_import_truncated?"true":"false",
+            (unsigned long)preentry_result->delay_import_unsupported);
+        for(i=0;i<(int)preentry_result->delay_import_count&&i<SCROLL_PROBE_MAX_DELAY_IMPORTS;i++){
+            ScrollProbeDelayImport *entry=&preentry_result->delay_imports[i];
+            fprintf(logfile,"{\"event\":\"delay-import\",\"module\":");quoted(logfile,entry->module);
+            fprintf(logfile,",\"library\":");quoted(logfile,entry->library);
+            fprintf(logfile,",\"api\":");quoted(logfile,entry->api);fputs("}\n",logfile);
+        }
         fflush(logfile);
     }
     dump_modules("after-resume");start=GetTickCount();

@@ -4,6 +4,21 @@
 #include <string.h>
 #include <tlhelp32.h>
 
+#ifndef IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT
+#define IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT 13
+#endif
+
+typedef struct {
+    DWORD attributes;
+    DWORD dll_name_rva;
+    DWORD module_handle_rva;
+    DWORD import_address_table_rva;
+    DWORD import_name_table_rva;
+    DWORD bound_import_address_table_rva;
+    DWORD unload_information_table_rva;
+    DWORD time_date_stamp;
+} ScrollProbeDelayDescriptor;
+
 static HANDLE probe_mapping;
 static ScrollProbeResult *probe_result;
 static HHOOK wheel_hook_handle;
@@ -170,9 +185,71 @@ static void record_preentry_imports(const MODULEENTRY32 *module)
     }
 }
 
+/* Inventory only matching delay-import entries in modules loaded before the
+   target resumes. This does not observe whether or when a delay import runs. */
+static void record_preentry_delay_imports(const MODULEENTRY32 *module)
+{
+    BYTE *base=(BYTE *)module->modBaseAddr;
+    IMAGE_DOS_HEADER *dos=(IMAGE_DOS_HEADER *)base;
+    IMAGE_NT_HEADERS32 *nt;
+    IMAGE_DATA_DIRECTORY directory;
+    ScrollProbeDelayDescriptor *descriptor;
+    DWORD image_size=module->modBaseSize;
+    SIZE_T descriptor_limit,descriptor_index;
+    if(image_size<sizeof(*dos)||dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<0||
+       image_size<sizeof(*nt)||(DWORD)dos->e_lfanew>image_size-sizeof(*nt))return;
+    nt=(IMAGE_NT_HEADERS32 *)(base+dos->e_lfanew);
+    if(nt->Signature!=IMAGE_NT_SIGNATURE||nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR32_MAGIC||
+       nt->OptionalHeader.NumberOfRvaAndSizes<=IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT)return;
+    directory=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+    if(!directory.VirtualAddress||directory.VirtualAddress>=image_size)return;
+    descriptor=(ScrollProbeDelayDescriptor *)(base+directory.VirtualAddress);
+    descriptor_limit=directory.Size/sizeof(*descriptor);
+    if((image_size-directory.VirtualAddress)/sizeof(*descriptor)<descriptor_limit)
+        descriptor_limit=(image_size-directory.VirtualAddress)/sizeof(*descriptor);
+    for(descriptor_index=0;descriptor_index<descriptor_limit&&descriptor->dll_name_rva;
+        descriptor_index++,descriptor++){
+        DWORD name_rva,table_rva,index;
+        IMAGE_THUNK_DATA32 *names;
+        SIZE_T thunk_limit;
+        const char *library;
+        if(!(descriptor->attributes&1)){
+            InterlockedIncrement((volatile LONG *)&probe_result->delay_import_unsupported);
+            continue;
+        }
+        name_rva=descriptor->dll_name_rva;
+        table_rva=descriptor->import_name_table_rva;
+        if(name_rva>=image_size||table_rva>=image_size||
+           !memchr(base+name_rva,'\0',image_size-name_rva))continue;
+        library=(const char *)(base+name_rva);
+        names=(IMAGE_THUNK_DATA32 *)(base+table_rva);
+        thunk_limit=(image_size-table_rva)/sizeof(*names);
+        for(index=0;index<thunk_limit&&names[index].u1.AddressOfData;index++){
+            IMAGE_IMPORT_BY_NAME *import_name;
+            const char *api;
+            DWORD rva=names[index].u1.AddressOfData;
+            if(IMAGE_SNAP_BY_ORDINAL32(names[index].u1.Ordinal)||rva>=image_size)continue;
+            import_name=(IMAGE_IMPORT_BY_NAME *)(base+rva);
+            if(image_size-rva<=sizeof(import_name->Hint)||
+               !memchr(import_name->Name,'\0',image_size-rva-sizeof(import_name->Hint)))continue;
+            api=dynamic_api_name((const char *)import_name->Name);
+            if(!api)continue;
+            {
+                DWORD slot=InterlockedIncrement((volatile LONG *)&probe_result->delay_import_count)-1;
+                if(slot<SCROLL_PROBE_MAX_DELAY_IMPORTS){
+                    ScrollProbeDelayImport *entry=&probe_result->delay_imports[slot];
+                    snprintf(entry->module,sizeof(entry->module),"%s",module->szModule);
+                    snprintf(entry->library,sizeof(entry->library),"%s",library);
+                    snprintf(entry->api,sizeof(entry->api),"%s",api);
+                }else probe_result->delay_import_truncated=TRUE;
+            }
+        }
+    }
+}
+
 /* Called by the harness while the disposable target's primary thread is
-   suspended. It records loaded modules and ordinary named imports; it does not
-   observe calls, delay imports, or dynamically resolved APIs. */
+   suspended. It inventories ordinary/delay imports but does not observe their
+   use or dynamically resolved APIs. */
 __declspec(dllexport) DWORD WINAPI install_preentry_probe(void)
 {
     char name[96];
@@ -196,6 +273,7 @@ __declspec(dllexport) DWORD WINAPI install_preentry_probe(void)
                 snprintf(probe_result->preentry_modules[slot],MAX_PATH,"%s",module.szExePath);
             else probe_result->preentry_module_truncated=TRUE;
             record_preentry_imports(&module);
+            record_preentry_delay_imports(&module);
             trace_dynamic_resolutions(&module);
         }while(Module32Next(snapshot,&module));
         CloseHandle(snapshot);
