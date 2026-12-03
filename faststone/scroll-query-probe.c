@@ -43,13 +43,18 @@ static FARPROC WINAPI traced_get_proc_address(HMODULE module,LPCSTR name)
     FARPROC address=original_get_proc_address(module,name);
     DWORD last_error=GetLastError();
     const char *api=dynamic_api_name(name);
-    if(api&&probe_result){
+    if(probe_result){
         LONG slot=InterlockedIncrement(&probe_result->dynamic_resolution_count)-1;
         if(slot>=0&&slot<SCROLL_PROBE_MAX_DYNAMIC_RESOLUTIONS){
             ScrollProbeDynamicResolution *entry=&probe_result->dynamic_resolutions[slot];
             entry->module_handle=(uintptr_t)module;
             entry->resolved_address=(uintptr_t)address;
-            snprintf(entry->api,sizeof(entry->api),"%s",api);
+            snprintf(entry->api,sizeof(entry->api),"%s",api?api:"");
+            entry->is_ordinal=!name||!HIWORD(name);
+            entry->ordinal=entry->is_ordinal?LOWORD((ULONG_PTR)name):0;
+            if(entry->is_ordinal)
+                snprintf(entry->symbol,sizeof(entry->symbol),"#%u",(unsigned)entry->ordinal);
+            else snprintf(entry->symbol,sizeof(entry->symbol),"%s",name);
             if(!GetModuleFileNameA(module,entry->module,sizeof(entry->module)))
                 snprintf(entry->module,sizeof(entry->module),"<unknown:%lu>",(unsigned long)GetLastError());
         }else probe_result->dynamic_resolution_truncated=TRUE;
@@ -59,8 +64,8 @@ static FARPROC WINAPI traced_get_proc_address(HMODULE module,LPCSTR name)
 }
 
 /* Replace ordinary GetProcAddress IAT entries in modules already loaded at
-   pre-entry time. Late-loaded modules, delay imports, and direct/ordinal
-   resolution remain outside this intentionally bounded trace. */
+   pre-entry time. Late-loaded modules, delay imports, and direct lookups remain
+   outside this intentionally bounded trace. */
 static void trace_dynamic_resolutions(const MODULEENTRY32 *module)
 {
     BYTE *base=(BYTE *)module->modBaseAddr;

@@ -1000,13 +1000,16 @@ done:
     if(preentry_result){
         LONG count=preentry_result->dynamic_resolution_count;
         LONG limit=count<SCROLL_PROBE_MAX_DYNAMIC_RESOLUTIONS?count:SCROLL_PROBE_MAX_DYNAMIC_RESOLUTIONS;
-        fprintf(logfile,"{\"event\":\"dynamic-resolution-summary\",\"count\":%ld,\"truncated\":%s,\"late-modules\":%ld,\"module-snapshot-error\":%lu,\"coverage\":\"ordinary GetProcAddress IAT calls in pre-entry modules and modules loaded by first in-process probe; calls before probe installation, delay imports, ordinals and direct lookups are not observed\"}\n",
+        fprintf(logfile,"{\"event\":\"dynamic-resolution-summary\",\"count\":%ld,\"truncated\":%s,\"late-modules\":%ld,\"module-snapshot-error\":%lu,\"coverage\":\"all named and ordinal ordinary GetProcAddress IAT calls observed in pre-entry modules and modules first observed by an in-process probe phase; calls before probe installation, delay imports and direct lookups are not observed\"}\n",
             (long)count,preentry_result->dynamic_resolution_truncated?"true":"false",
             (long)preentry_result->runtime_late_module_observations,(unsigned long)preentry_result->runtime_module_error);
         for(i=0;i<limit;i++){
             ScrollProbeDynamicResolution *entry=&preentry_result->dynamic_resolutions[i];
             fprintf(logfile,"{\"event\":\"dynamic-resolution\",\"module\":");quoted(logfile,entry->module);
             fprintf(logfile,",\"api\":");quoted(logfile,entry->api);
+            fprintf(logfile,",\"symbol\":");quoted(logfile,entry->symbol);
+            fprintf(logfile,",\"ordinal\":%s,\"ordinal-number\":%u",
+                entry->is_ordinal?"true":"false",(unsigned)entry->ordinal);
             fprintf(logfile,",\"module-handle\":\"%p\",\"resolved-address\":\"%p\"}\n",
                 (void *)entry->module_handle,(void *)entry->resolved_address);
         }
