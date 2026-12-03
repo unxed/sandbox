@@ -11,7 +11,7 @@
    modules); truncation remains explicit if a future run exceeds this bound. */
 #define SCROLL_PROBE_MAX_PREENTRY_MODULES 64
 #define SCROLL_PROBE_MAX_PREENTRY_IMPORTS 64
-#define SCROLL_PROBE_MAX_DYNAMIC_RESOLUTIONS 128
+#define SCROLL_PROBE_MAX_DYNAMIC_RESOLUTIONS 512
 
 typedef struct {
     char module[MAX_PATH];
@@ -22,8 +22,11 @@ typedef struct {
 typedef struct {
     char module[MAX_PATH];
     char api[40];
+    char symbol[80];
     uintptr_t module_handle;
     uintptr_t resolved_address;
+    BOOL is_ordinal;
+    WORD ordinal;
 } ScrollProbeDynamicResolution;
 
 typedef struct {
