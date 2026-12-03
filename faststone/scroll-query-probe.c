@@ -313,6 +313,21 @@ static BOOL module_was_preentry(const MODULEENTRY32 *module)
     return FALSE;
 }
 
+static BOOL record_runtime_module(const MODULEENTRY32 *module)
+{
+    DWORD i,count=(DWORD)probe_result->runtime_late_module_count;
+    if(count>SCROLL_PROBE_MAX_RUNTIME_MODULES)count=SCROLL_PROBE_MAX_RUNTIME_MODULES;
+    for(i=0;i<count;i++)
+        if(_stricmp(module->szExePath,probe_result->runtime_late_modules[i])==0)return FALSE;
+    if(count>=SCROLL_PROBE_MAX_RUNTIME_MODULES){
+        probe_result->runtime_late_module_truncated=TRUE;
+        return FALSE;
+    }
+    snprintf(probe_result->runtime_late_modules[count],MAX_PATH,"%s",module->szExePath);
+    InterlockedExchange(&probe_result->runtime_late_module_count,(LONG)(count+1));
+    return TRUE;
+}
+
 /* Executed inside the disposable FastStone process. In addition to same-process
    scrollbar queries, install the bounded GetProcAddress IAT trace in modules
    loaded since pre-entry; this observes only calls made after this probe stage. */
@@ -338,8 +353,7 @@ __declspec(dllexport) DWORD WINAPI run_probe(void)
             memset(&module,0,sizeof(module));module.dwSize=sizeof(module);
             if(!Module32First(snapshot,&module))result->runtime_module_error=GetLastError();
             else do{
-                if(!module_was_preentry(&module)){
-                    InterlockedIncrement(&result->runtime_late_module_observations);
+                if(!module_was_preentry(&module)&&record_runtime_module(&module)){
                     trace_dynamic_resolutions(&module);
                 }
             }while(Module32Next(snapshot,&module));

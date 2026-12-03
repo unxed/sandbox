@@ -12,6 +12,7 @@
 #define SCROLL_PROBE_MAX_PREENTRY_MODULES 64
 #define SCROLL_PROBE_MAX_PREENTRY_IMPORTS 64
 #define SCROLL_PROBE_MAX_DYNAMIC_RESOLUTIONS 128
+#define SCROLL_PROBE_MAX_RUNTIME_MODULES 64
 
 typedef struct {
     char module[MAX_PATH];
@@ -60,10 +61,12 @@ typedef struct {
     DWORD preentry_tick;
     DWORD preentry_module_count;
     DWORD preentry_module_error;
-    volatile LONG runtime_late_module_observations;
+    volatile LONG runtime_late_module_count;
     DWORD runtime_module_error;
+    BOOL runtime_late_module_truncated;
     BOOL preentry_module_truncated;
     char preentry_modules[SCROLL_PROBE_MAX_PREENTRY_MODULES][MAX_PATH];
+    char runtime_late_modules[SCROLL_PROBE_MAX_RUNTIME_MODULES][MAX_PATH];
     DWORD preentry_import_count;
     BOOL preentry_import_truncated;
     ScrollProbePreentryImport preentry_imports[SCROLL_PROBE_MAX_PREENTRY_IMPORTS];
