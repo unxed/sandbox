@@ -304,9 +304,18 @@ static LRESULT CALLBACK wheel_return_hook(int code,WPARAM wparam,LPARAM lparam)
     return CallNextHookEx(wheel_return_hook_handle,code,wparam,lparam);
 }
 
-/* Executed by a remote thread inside the disposable FastStone process. This
-   makes the public scrollbar queries same-process and records delivered wheel
-   messages without changing FSViewer. */
+static BOOL module_was_preentry(const MODULEENTRY32 *module)
+{
+    DWORD i,count=probe_result->preentry_module_count;
+    if(count>SCROLL_PROBE_MAX_PREENTRY_MODULES)count=SCROLL_PROBE_MAX_PREENTRY_MODULES;
+    for(i=0;i<count;i++)
+        if(_stricmp(module->szExePath,probe_result->preentry_modules[i])==0)return TRUE;
+    return FALSE;
+}
+
+/* Executed inside the disposable FastStone process. In addition to same-process
+   scrollbar queries, install the bounded GetProcAddress IAT trace in modules
+   loaded since pre-entry; this observes only calls made after this probe stage. */
 __declspec(dllexport) DWORD WINAPI run_probe(void)
 {
     char name[96];
@@ -321,6 +330,22 @@ __declspec(dllexport) DWORD WINAPI run_probe(void)
         if(!probe_result){DWORD error=GetLastError();CloseHandle(probe_mapping);probe_mapping=NULL;return error;}
     }
     result=probe_result;
+    {
+        HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPMODULE|TH32CS_SNAPMODULE32,pid);
+        MODULEENTRY32 module;
+        if(snapshot==INVALID_HANDLE_VALUE)result->runtime_module_error=GetLastError();
+        else{
+            memset(&module,0,sizeof(module));module.dwSize=sizeof(module);
+            if(!Module32First(snapshot,&module))result->runtime_module_error=GetLastError();
+            else do{
+                if(!module_was_preentry(&module)){
+                    InterlockedIncrement(&result->runtime_late_module_observations);
+                    trace_dynamic_resolutions(&module);
+                }
+            }while(Module32Next(snapshot,&module));
+            CloseHandle(snapshot);
+        }
+    }
     record_window_proc_chain(result->hwnd,result);
 
     if(!wheel_hook_handle){
