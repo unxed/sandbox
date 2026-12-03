@@ -1000,9 +1000,20 @@ done:
     if(preentry_result){
         LONG count=preentry_result->dynamic_resolution_count;
         LONG limit=count<SCROLL_PROBE_MAX_DYNAMIC_RESOLUTIONS?count:SCROLL_PROBE_MAX_DYNAMIC_RESOLUTIONS;
-        fprintf(logfile,"{\"event\":\"dynamic-resolution-summary\",\"count\":%ld,\"truncated\":%s,\"late-modules\":%ld,\"module-snapshot-error\":%lu,\"coverage\":\"ordinary GetProcAddress IAT calls in pre-entry modules and modules loaded by first in-process probe; calls before probe installation, delay imports, ordinals and direct lookups are not observed\"}\n",
+        fprintf(logfile,"{\"event\":\"dynamic-resolution-summary\",\"count\":%ld,\"truncated\":%s,\"late-modules\":%lu,\"late-modules-truncated\":%s,\"module-snapshot-error\":%lu,\"coverage\":\"ordinary GetProcAddress IAT calls in pre-entry modules and modules loaded by in-process probe phases; calls before probe installation, delay imports, ordinals and direct lookups are not observed\"}\n",
             (long)count,preentry_result->dynamic_resolution_truncated?"true":"false",
-            (long)preentry_result->runtime_late_module_observations,(unsigned long)preentry_result->runtime_module_error);
+            (unsigned long)preentry_result->runtime_late_module_count,
+            preentry_result->runtime_late_module_truncated?"true":"false",
+            (unsigned long)preentry_result->runtime_module_error);
+        {
+            LONG module_count=preentry_result->runtime_late_module_count;
+            if(module_count>SCROLL_PROBE_MAX_RUNTIME_MODULES)module_count=SCROLL_PROBE_MAX_RUNTIME_MODULES;
+            for(i=0;i<module_count;i++){
+                fprintf(logfile,"{\"event\":\"late-module\",\"path\":");
+                quoted(logfile,preentry_result->runtime_late_modules[i]);
+                fprintf(logfile,"}\n");
+            }
+        }
         for(i=0;i<limit;i++){
             ScrollProbeDynamicResolution *entry=&preentry_result->dynamic_resolutions[i];
             fprintf(logfile,"{\"event\":\"dynamic-resolution\",\"module\":");quoted(logfile,entry->module);
